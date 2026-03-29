@@ -1,0 +1,23 @@
+# Python cache and virtualenvs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Generated outputs
+output/final_tickets.csv
+output/report/
+output/rag/
+
+# Local data files copied from external sources
+data/raw/*.csv
+
