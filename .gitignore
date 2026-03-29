@@ -21,3 +21,6 @@ output/rag/
 # Local data files copied from external sources
 data/raw/*.csv
 
+# Local secrets
+secrets/*.json
+!secrets/*.example.json

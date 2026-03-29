@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +10,8 @@ from rag.ingest import load_documents
 from rag.metadata import extract_metadata
 from rag.prompt import build_prompt
 from rag.retrieval import basic_retrieve, hybrid_retrieve
+from rag.secrets import load_openai_settings
+from rag.usage import build_usage_summary, fallback_usage_summary, record_usage
 from rag.vector_store import VectorStore
 
 
@@ -30,6 +31,10 @@ class ETLRAGSystem:
         self.metadata_map: dict[str, dict[str, Any]] = {}
         self.embedder = create_embedder()
         self.vector_store = VectorStore()
+        self.openai_settings = load_openai_settings(self.project_root)
+
+    def _log_openai(self, message: str) -> None:
+        print(f"[rag][openai] {message}")
 
     def build(self) -> None:
         print("[rag] Loading ETL code documents")
@@ -61,18 +66,47 @@ class ETLRAGSystem:
                     context.append(self.metadata_map[source_name])
         return context
 
-    def _generate_with_openai(self, prompt: str) -> str | None:
-        api_key = os.getenv("OPENAI_API_KEY")
-        if OpenAI is None or not api_key:
-            return None
+    def _generate_with_openai(self, prompt: str) -> tuple[str | None, dict[str, Any] | None]:
+        api_key = self.openai_settings.get("api_key")
+        self._log_openai(f"Secrets path: {self.openai_settings.get('secrets_path')}")
+        self._log_openai(f"Secrets file found: {self.openai_settings.get('secrets_file_found')}")
 
-        client = OpenAI(api_key=api_key)
-        response = client.responses.create(
-            model="gpt-4.1-mini",
-            input=prompt,
-            temperature=0,
-        )
-        return response.output_text.strip()
+        if OpenAI is None:
+            self._log_openai("OpenAI Python package is not installed. Falling back to local answer mode.")
+            return None, None
+        if not api_key:
+            self._log_openai("No API key found in secrets/openai.secrets.json. Expected field 'api_key'.")
+            self._log_openai("Also checked fallback field names 'OPENAI_API_KEY' and 'openai_api_key'.")
+            self._log_openai("Falling back to local answer mode.")
+            return None, None
+
+        masked_key = f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) >= 12 else "***masked***"
+        model_name = self.openai_settings.get("model", "gpt-4.1-mini")
+        self._log_openai(f"API key detected: {masked_key}")
+        self._log_openai(f"Attempting OpenAI Responses API call with model: {model_name}")
+
+        try:
+            client = OpenAI(api_key=api_key)
+            self._log_openai("OpenAI client created successfully.")
+            response = client.responses.create(
+                model=model_name,
+                input=prompt,
+                temperature=0,
+            )
+            self._log_openai("OpenAI Responses API call succeeded.")
+            usage_summary = build_usage_summary(response, self.openai_settings)
+            usage_summary = record_usage(usage_summary, self.output_dir)
+            self._log_openai(
+                "Usage captured: "
+                f"input_tokens={usage_summary.get('input_tokens')}, "
+                f"output_tokens={usage_summary.get('output_tokens')}, "
+                f"estimated_cost={usage_summary.get('estimated_cost')} {usage_summary.get('currency')}"
+            )
+            return response.output_text.strip(), usage_summary
+        except Exception as exc:
+            self._log_openai(f"OpenAI call failed: {exc.__class__.__name__}: {exc}")
+            self._log_openai("Falling back to local answer mode.")
+            return None, None
 
     def _extract_supporting_lines(self, question: str, record: dict[str, Any]) -> list[str]:
         question_terms = [term for term in question.lower().split() if len(term) > 2]
@@ -114,7 +148,7 @@ class ETLRAGSystem:
                 )
             )
 
-        answer_lines.append("If you want an LLM-composed answer, set OPENAI_API_KEY and rerun ask().")
+        answer_lines.append("If you want an LLM-composed answer, add your key to secrets/openai.secrets.json and rerun ask().")
         return "\n".join(answer_lines)
 
     def ask(self, question: str, top_k: int = 5, use_hybrid: bool = False) -> dict[str, Any]:
@@ -139,7 +173,9 @@ class ETLRAGSystem:
 
         metadata_context = self._metadata_context(retrieved_results)
         prompt = build_prompt(question, retrieved_results, metadata_context)
-        answer = self._generate_with_openai(prompt) or self._fallback_answer(question, retrieved_results, metadata_context)
+        generated_answer, usage_summary = self._generate_with_openai(prompt)
+        answer = generated_answer or self._fallback_answer(question, retrieved_results, metadata_context)
+        usage_summary = usage_summary or fallback_usage_summary(self.openai_settings)
 
         unique_sources: list[str] = []
         for result in retrieved_results:
@@ -163,6 +199,7 @@ class ETLRAGSystem:
             ],
             "metadata_context": metadata_context,
             "prompt": prompt,
+            "openai_usage": usage_summary,
         }
 
 
@@ -186,6 +223,20 @@ if __name__ == "__main__":
         print(divider)
         for source in result["sources"]:
             print(f"- {source}")
+
+        usage = result.get("openai_usage", {})
+        currency = usage.get("currency", "USD")
+        print(f"\n{divider}")
+        print("OPENAI USAGE")
+        print(divider)
+        print(f"Provider: {usage.get('provider')}")
+        print(f"Model: {usage.get('model')}")
+        print(f"Input tokens used: {usage.get('input_tokens')}")
+        print(f"Output tokens used: {usage.get('output_tokens')}")
+        print(f"Total tokens used: {usage.get('total_tokens')}")
+        print(f"Estimated cost this run ({currency}): {usage.get('estimated_cost')}")
+        print(f"Estimated remaining credit ({currency}): {usage.get('estimated_remaining_credit')}")
+        print(f"Note: {usage.get('balance_note')}")
 
         print(f"\n{divider}")
         print("EVIDENCE")
