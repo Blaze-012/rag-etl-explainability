@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -7,11 +8,18 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
+# This project uses PyTorch-based sentence-transformers. Disabling TensorFlow
+# avoids importing an unnecessary backend that is currently causing DLL issues
+# on this machine during model initialization.
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+
 
 try:
     from sentence_transformers import SentenceTransformer
-except ImportError:  # pragma: no cover - optional dependency
+    SENTENCE_TRANSFORMERS_IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - optional dependency
     SentenceTransformer = None
+    SENTENCE_TRANSFORMERS_IMPORT_ERROR = exc
 
 
 class Embedder(Protocol):
@@ -63,3 +71,20 @@ def create_embedder(prefer_sentence_transformers: bool = True) -> Embedder:
     if prefer_sentence_transformers and SentenceTransformer is not None:
         return SentenceTransformerEmbedder()
     return TfidfEmbedder()
+
+
+def sentence_transformers_status() -> dict[str, str | bool | None]:
+    if SentenceTransformer is not None:
+        return {
+            "available": True,
+            "error": None,
+        }
+
+    error_text = None
+    if SENTENCE_TRANSFORMERS_IMPORT_ERROR is not None:
+        error_text = f"{SENTENCE_TRANSFORMERS_IMPORT_ERROR.__class__.__name__}: {SENTENCE_TRANSFORMERS_IMPORT_ERROR}"
+
+    return {
+        "available": False,
+        "error": error_text,
+    }

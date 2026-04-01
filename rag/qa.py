@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from rag.chunking import CodeChunk, chunk_documents
-from rag.embeddings import create_embedder
+from rag.embeddings import create_embedder, sentence_transformers_status
 from rag.ingest import load_documents
 from rag.metadata import extract_metadata
 from rag.prompt import build_prompt
@@ -29,6 +29,7 @@ class ETLRAGSystem:
         self.chunks: list[CodeChunk] = []
         self.chunk_records: list[dict[str, Any]] = []
         self.metadata_map: dict[str, dict[str, Any]] = {}
+        self.embedding_runtime_status = sentence_transformers_status()
         self.embedder = create_embedder()
         self.vector_store = VectorStore()
         self.openai_settings = load_openai_settings(self.project_root)
@@ -44,6 +45,9 @@ class ETLRAGSystem:
 
         print(f"[rag] Loaded documents : {len(self.documents)}")
         print(f"[rag] Created chunks   : {len(self.chunks)}")
+        print(f"[rag] Sentence-transformers available: {self.embedding_runtime_status.get('available')}")
+        if self.embedding_runtime_status.get("error"):
+            print(f"[rag] Sentence-transformers import error: {self.embedding_runtime_status.get('error')}")
         print(f"[rag] Embedder backend : {self.embedder.name}")
         print(f"[rag] Vector backend   : {self.vector_store.backend}")
 
@@ -210,6 +214,10 @@ def ask(question: str, top_k: int = 5, use_hybrid: bool = False) -> dict[str, An
 
 if __name__ == "__main__":
     import argparse
+    import sys
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     def _print_cli_result(result: dict[str, Any]) -> None:
         divider = "=" * 100
