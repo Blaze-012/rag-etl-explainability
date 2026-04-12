@@ -15,7 +15,17 @@ def _coerce_usage_value(usage: Any, name: str) -> int:
 
 
 def build_usage_summary(response: Any, settings: dict[str, Any]) -> dict[str, Any]:
-    usage = getattr(response, "usage", None)
+    # LangChain returns usage_metadata as a plain dict on AIMessage, while the
+    # direct OpenAI client returns nested usage objects. Support both so the
+    # terminal usage report stays accurate across providers.
+    usage = response
+    if hasattr(response, "usage_metadata"):
+        usage = getattr(response, "usage_metadata", None)
+    elif hasattr(response, "usage"):
+        usage = getattr(response, "usage", None)
+    elif isinstance(response, dict) and "token_usage" in response:
+        usage = response.get("token_usage")
+
     input_tokens = _coerce_usage_value(usage, "input_tokens")
     output_tokens = _coerce_usage_value(usage, "output_tokens")
     total_tokens = _coerce_usage_value(usage, "total_tokens") or (input_tokens + output_tokens)

@@ -10,19 +10,17 @@ def _query_terms(query: str) -> list[str]:
     return re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_/-]+\b", query.lower())
 
 
-def basic_retrieve(query: str, embedder: Any, vector_store: Any, top_k: int = 5) -> list[dict[str, Any]]:
-    query_vector = embedder.transform([query])
-    return vector_store.search(query_vector, top_k=top_k)
+def basic_retrieve(query: str, vector_store: Any, top_k: int = 5) -> list[dict[str, Any]]:
+    return vector_store.search(query, top_k=top_k)
 
 
 def hybrid_retrieve(
     query: str,
-    embedder: Any,
     vector_store: Any,
     metadata_map: dict[str, dict[str, Any]],
     top_k: int = 5,
 ) -> list[dict[str, Any]]:
-    candidate_results = basic_retrieve(query, embedder, vector_store, top_k=max(top_k * 4, 10))
+    candidate_results = basic_retrieve(query, vector_store, top_k=max(top_k * 4, 10))
     query_terms = _query_terms(query)
     reranked_results: list[dict[str, Any]] = []
 

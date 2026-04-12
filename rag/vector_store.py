@@ -1,55 +1,61 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+from langchain_core.documents import Document
 
 
 try:
-    import faiss
-except ImportError:  # pragma: no cover - optional dependency
-    faiss = None
+    from langchain_community.vectorstores import FAISS
+    LANGCHAIN_FAISS_IMPORT_ERROR = None
+except Exception as exc:  # pragma: no cover - optional dependency
+    FAISS = None
+    LANGCHAIN_FAISS_IMPORT_ERROR = exc
 
 
 class VectorStore:
     def __init__(self) -> None:
-        self.backend = "faiss" if faiss is not None else "numpy"
+        self.backend = "langchain-faiss" if FAISS is not None else "unavailable"
         self.index = None
-        self.vectors: np.ndarray | None = None
         self.records: list[dict[str, Any]] = []
 
-    def build(self, vectors: np.ndarray, records: list[dict[str, Any]]) -> None:
+    def build(self, records: list[dict[str, Any]], embedder: Any) -> None:
+        if FAISS is None:
+            raise ImportError(f"LangChain FAISS is unavailable: {LANGCHAIN_FAISS_IMPORT_ERROR}")
+
         self.records = records
-        self.vectors = vectors.astype("float32")
+        documents = [
+            Document(
+                page_content=record["text"],
+                metadata={key: value for key, value in record.items() if key != "text"},
+            )
+            for record in records
+        ]
+        self.index = FAISS.from_documents(documents, embedder.embedding_model)
 
-        if self.backend == "faiss":
-            self.index = faiss.IndexFlatIP(self.vectors.shape[1])
-            self.index.add(self.vectors)
-
-    def search(self, query_vector: np.ndarray, top_k: int = 5) -> list[dict[str, Any]]:
-        if self.vectors is None:
+    def search(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
+        if self.index is None:
             raise RuntimeError("Vector store has not been built yet.")
 
-        if self.backend == "faiss":
-            scores, indices = self.index.search(query_vector.astype("float32"), top_k)
-            return [
-                {"score": float(score), "record": self.records[index]}
-                for score, index in zip(scores[0], indices[0])
-                if index >= 0
-            ]
-
-        scores = np.dot(self.vectors, query_vector[0])
-        ranked_indices = np.argsort(scores)[::-1][:top_k]
-        return [{"score": float(scores[index]), "record": self.records[index]} for index in ranked_indices]
+        results = self.index.similarity_search_with_score(query, k=top_k)
+        return [
+            {
+                "score": 1.0 / (1.0 + max(float(score), 0.0)),
+                "record": {
+                    **document.metadata,
+                    "text": document.page_content,
+                },
+            }
+            for document, score in results
+        ]
 
     def save_manifest(self, output_dir: Path) -> None:
         output_dir.mkdir(parents=True, exist_ok=True)
         manifest = {
             "backend": self.backend,
             "record_count": len(self.records),
-            "records": [asdict(record) if is_dataclass(record) else record for record in self.records],
+            "records": self.records,
         }
         (output_dir / "vector_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

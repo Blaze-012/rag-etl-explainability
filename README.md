@@ -75,14 +75,14 @@ The RAG stack is intentionally modular and transparent:
 
 - `rag/ingest.py`: loads ETL code files as source documents
 - `rag/chunking.py`: creates function-level or fallback code chunks
-- `rag/embeddings.py`: uses sentence-transformers when available, otherwise falls back to local TF-IDF embeddings
-- `rag/vector_store.py`: uses FAISS when available, otherwise falls back to a local numpy similarity search
+- `rag/embeddings.py`: uses LangChain `OpenAIEmbeddings` for retrieval vectors and falls back to local TF-IDF only when the API key or network is unavailable
+- `rag/vector_store.py`: uses LangChain FAISS for local vector indexing and similarity search
 - `rag/metadata.py`: extracts notebook metadata such as input datasets, columns touched, and key transformations
 - `rag/retrieval.py`: supports both baseline vector retrieval and metadata-aware hybrid ranking
 - `rag/prompt.py`: builds grounded prompts for answer generation
 - `rag/secrets.py`: loads local OpenAI secrets from an ignored secrets file
 - `rag/usage.py`: tracks per-run OpenAI token usage and estimated cost
-- `rag/qa.py`: exposes the `ask()` interface and CLI
+- `rag/qa.py`: exposes the `ask()` interface and CLI using LangChain `ChatOpenAI` for grounded answer generation
 
 ## Environment Setup
 
@@ -112,9 +112,10 @@ pip install -r requirements.txt
 .\.venv\Scripts\python -m rag.qa "How is priority derived?"
 ```
 
-This is especially important for dense embeddings. In the clean `.venv`, the project has already been verified to run with:
+This is especially important for vector retrieval and OpenAI-backed generation. The recommended stack in the project venv is:
 
-- `sentence-transformers`
+- `langchain`
+- `langchain-openai`
 - `faiss`
 - `openai`
 
@@ -174,6 +175,7 @@ This local file is ignored by Git.
 
 - `api_key`
 - `model`
+- `embedding_model`
 - `currency`
 - `starting_credit`
 - per-million-token pricing used for local cost estimation
@@ -207,8 +209,9 @@ It includes:
 
 - ETL and reporting dependencies
 - OpenAI client support
+- LangChain core packages
+- LangChain OpenAI integration
 - FAISS
-- sentence-transformers and its required runtime stack
 
 The requirements file is intended to support the clean project-local `.venv` workflow described above.
 
@@ -217,7 +220,7 @@ The requirements file is intended to support the clean project-local `.venv` wor
 - ETL pipeline implemented and runnable
 - Exploratory report implemented
 - RAG ingestion, chunking, metadata extraction, retrieval, prompt building, and CLI interface implemented
-- Local fallbacks included when FAISS, sentence-transformers, or OpenAI are not available
+- Local fallbacks included when FAISS or OpenAI are not available
 - Project-local secrets loading and OpenAI usage tracking implemented
 - Technical deep-dive documentation added
-- Clean `.venv` workflow validated for sentence-transformers + FAISS + OpenAI
+- Clean `.venv` workflow validated for LangChain + OpenAI + FAISS

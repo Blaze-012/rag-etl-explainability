@@ -1,90 +1,85 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any
 
-import numpy as np
+from langchain_core.embeddings import Embeddings
+from langchain_openai import OpenAIEmbeddings
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
-# This project uses PyTorch-based sentence-transformers. Disabling TensorFlow
-# avoids importing an unnecessary backend that is currently causing DLL issues
-# on this machine during model initialization.
-os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
 
-
-try:
-    from sentence_transformers import SentenceTransformer
-    SENTENCE_TRANSFORMERS_IMPORT_ERROR = None
-except Exception as exc:  # pragma: no cover - optional dependency
-    SentenceTransformer = None
-    SENTENCE_TRANSFORMERS_IMPORT_ERROR = exc
-
-
-class Embedder(Protocol):
-    name: str
-
-    def fit_transform(self, texts: list[str]) -> np.ndarray:
-        ...
-
-    def transform(self, texts: list[str]) -> np.ndarray:
-        ...
-
-
-@dataclass
-class TfidfEmbedder:
-    name: str = "tfidf-fallback"
-
-    def __post_init__(self) -> None:
+class LangChainTfidfEmbeddings(Embeddings):
+    def __init__(self) -> None:
         self.vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2), lowercase=True)
+        self._is_fit = False
 
-    def fit_transform(self, texts: list[str]) -> np.ndarray:
-        matrix = self.vectorizer.fit_transform(texts)
-        return normalize(matrix).toarray().astype("float32")
+    def fit(self, texts: list[str]) -> None:
+        self.vectorizer.fit(texts)
+        self._is_fit = True
 
-    def transform(self, texts: list[str]) -> np.ndarray:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not self._is_fit:
+            self.fit(texts)
         matrix = self.vectorizer.transform(texts)
-        return normalize(matrix).toarray().astype("float32")
+        return normalize(matrix).toarray().astype("float32").tolist()
+
+    def embed_query(self, text: str) -> list[float]:
+        if not self._is_fit:
+            raise RuntimeError("TF-IDF embeddings must be fit before querying.")
+        matrix = self.vectorizer.transform([text])
+        return normalize(matrix).toarray().astype("float32")[0].tolist()
 
 
 @dataclass
-class SentenceTransformerEmbedder:
-    model_name: str = "all-MiniLM-L6-v2"
-    name: str = "sentence-transformers"
+class EmbedderAdapter:
+    name: str
+    embedding_model: Embeddings
+    backend_type: str
+    initialization_error: str | None = None
 
-    def __post_init__(self) -> None:
-        if SentenceTransformer is None:
-            raise ImportError("sentence-transformers is not installed.")
-        self.model = SentenceTransformer(self.model_name)
-
-    def fit_transform(self, texts: list[str]) -> np.ndarray:
-        embeddings = self.model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
-        return np.asarray(embeddings, dtype="float32")
-
-    def transform(self, texts: list[str]) -> np.ndarray:
-        embeddings = self.model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
-        return np.asarray(embeddings, dtype="float32")
+    def fit(self, texts: list[str]) -> None:
+        fit_method = getattr(self.embedding_model, "fit", None)
+        if callable(fit_method):
+            fit_method(texts)
 
 
-def create_embedder(prefer_sentence_transformers: bool = True) -> Embedder:
-    if prefer_sentence_transformers and SentenceTransformer is not None:
-        return SentenceTransformerEmbedder()
-    return TfidfEmbedder()
+def create_tfidf_fallback(reason: str | None = None) -> EmbedderAdapter:
+    return EmbedderAdapter(
+        name="langchain-tfidf-fallback",
+        embedding_model=LangChainTfidfEmbeddings(),
+        backend_type="tfidf-fallback",
+        initialization_error=reason,
+    )
+
+
+def create_embedder(openai_settings: dict[str, Any] | None = None) -> EmbedderAdapter:
+    settings = openai_settings or {}
+    api_key = settings.get("api_key")
+    embedding_model_name = settings.get("embedding_model", "text-embedding-3-small")
+
+    if api_key:
+        try:
+            model = OpenAIEmbeddings(
+                model=embedding_model_name,
+                api_key=api_key,
+                tiktoken_enabled=False,
+                check_embedding_ctx_length=False,
+                openai_proxy=settings.get("openai_proxy"),
+            )
+            return EmbedderAdapter(
+                name="langchain-openai",
+                embedding_model=model,
+                backend_type="openai-embeddings",
+            )
+        except Exception as exc:
+            return create_tfidf_fallback(f"{exc.__class__.__name__}: {exc}")
+
+    return create_tfidf_fallback("No OpenAI API key available for embeddings.")
 
 
 def sentence_transformers_status() -> dict[str, str | bool | None]:
-    if SentenceTransformer is not None:
-        return {
-            "available": True,
-            "error": None,
-        }
-
-    error_text = None
-    if SENTENCE_TRANSFORMERS_IMPORT_ERROR is not None:
-        error_text = f"{SENTENCE_TRANSFORMERS_IMPORT_ERROR.__class__.__name__}: {SENTENCE_TRANSFORMERS_IMPORT_ERROR}"
-
     return {
         "available": False,
-        "error": error_text,
+        "error": "Sentence-transformers is no longer the primary embedding backend. The system now prefers LangChain OpenAI embeddings.",
     }

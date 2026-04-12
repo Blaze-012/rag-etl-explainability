@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from langchain_openai import ChatOpenAI
+
 from rag.chunking import CodeChunk, chunk_documents
-from rag.embeddings import create_embedder, sentence_transformers_status
+from rag.embeddings import create_embedder, create_tfidf_fallback, sentence_transformers_status
 from rag.ingest import load_documents
 from rag.metadata import extract_metadata
 from rag.prompt import build_prompt
@@ -13,12 +15,6 @@ from rag.retrieval import basic_retrieve, hybrid_retrieve
 from rag.secrets import load_openai_settings
 from rag.usage import build_usage_summary, fallback_usage_summary, record_usage
 from rag.vector_store import VectorStore
-
-
-try:
-    from openai import OpenAI
-except ImportError:  # pragma: no cover - optional dependency
-    OpenAI = None
 
 
 class ETLRAGSystem:
@@ -30,9 +26,9 @@ class ETLRAGSystem:
         self.chunk_records: list[dict[str, Any]] = []
         self.metadata_map: dict[str, dict[str, Any]] = {}
         self.embedding_runtime_status = sentence_transformers_status()
-        self.embedder = create_embedder()
-        self.vector_store = VectorStore()
         self.openai_settings = load_openai_settings(self.project_root)
+        self.embedder = create_embedder(self.openai_settings)
+        self.vector_store = VectorStore()
 
     def _log_openai(self, message: str) -> None:
         print(f"[rag][openai] {message}")
@@ -45,15 +41,31 @@ class ETLRAGSystem:
 
         print(f"[rag] Loaded documents : {len(self.documents)}")
         print(f"[rag] Created chunks   : {len(self.chunks)}")
-        print(f"[rag] Sentence-transformers available: {self.embedding_runtime_status.get('available')}")
+        print(f"[rag] Embedding backend status available: {self.embedding_runtime_status.get('available')}")
         if self.embedding_runtime_status.get("error"):
-            print(f"[rag] Sentence-transformers import error: {self.embedding_runtime_status.get('error')}")
-        print(f"[rag] Embedder backend : {self.embedder.name}")
+            print(f"[rag] Embedding backend note: {self.embedding_runtime_status.get('error')}")
+        print(f"[rag] Embedder backend : {self.embedder.backend_type}")
+        if self.embedder.initialization_error:
+            print(f"[rag] Embedder fallback reason: {self.embedder.initialization_error}")
         print(f"[rag] Vector backend   : {self.vector_store.backend}")
 
         chunk_texts = [chunk.text for chunk in self.chunks]
-        vectors = self.embedder.fit_transform(chunk_texts)
-        self.vector_store.build(vectors=vectors, records=self.chunk_records)
+        self.embedder.fit(chunk_texts)
+        try:
+            self.vector_store.build(records=self.chunk_records, embedder=self.embedder)
+        except Exception as exc:
+            if self.embedder.backend_type != "openai-embeddings":
+                raise
+
+            fallback_reason = (
+                "OpenAI embeddings failed during vector index build. "
+                f"Falling back to TF-IDF. Root cause: {exc.__class__.__name__}: {exc}"
+            )
+            print(f"[rag] {fallback_reason}")
+            self.embedder = create_tfidf_fallback(fallback_reason)
+            self.embedder.fit(chunk_texts)
+            self.vector_store.build(records=self.chunk_records, embedder=self.embedder)
+
         self.vector_store.save_manifest(self.output_dir)
 
         self.metadata_map = extract_metadata(self.documents, self.output_dir)
@@ -75,9 +87,6 @@ class ETLRAGSystem:
         self._log_openai(f"Secrets path: {self.openai_settings.get('secrets_path')}")
         self._log_openai(f"Secrets file found: {self.openai_settings.get('secrets_file_found')}")
 
-        if OpenAI is None:
-            self._log_openai("OpenAI Python package is not installed. Falling back to local answer mode.")
-            return None, None
         if not api_key:
             self._log_openai("No API key found in secrets/openai.secrets.json. Expected field 'api_key'.")
             self._log_openai("Also checked fallback field names 'OPENAI_API_KEY' and 'openai_api_key'.")
@@ -90,15 +99,15 @@ class ETLRAGSystem:
         self._log_openai(f"Attempting OpenAI Responses API call with model: {model_name}")
 
         try:
-            client = OpenAI(api_key=api_key)
-            self._log_openai("OpenAI client created successfully.")
-            response = client.responses.create(
+            client = ChatOpenAI(
                 model=model_name,
-                input=prompt,
+                api_key=api_key,
                 temperature=0,
             )
-            self._log_openai("OpenAI Responses API call succeeded.")
-            usage_summary = build_usage_summary(response, self.openai_settings)
+            self._log_openai("LangChain ChatOpenAI client created successfully.")
+            response = client.invoke(prompt)
+            self._log_openai("LangChain ChatOpenAI call succeeded.")
+            usage_summary = build_usage_summary(getattr(response, "usage_metadata", {}), self.openai_settings)
             usage_summary = record_usage(usage_summary, self.output_dir)
             self._log_openai(
                 "Usage captured: "
@@ -106,7 +115,7 @@ class ETLRAGSystem:
                 f"output_tokens={usage_summary.get('output_tokens')}, "
                 f"estimated_cost={usage_summary.get('estimated_cost')} {usage_summary.get('currency')}"
             )
-            return response.output_text.strip(), usage_summary
+            return str(response.content).strip(), usage_summary
         except Exception as exc:
             self._log_openai(f"OpenAI call failed: {exc.__class__.__name__}: {exc}")
             self._log_openai("Falling back to local answer mode.")
@@ -162,7 +171,6 @@ class ETLRAGSystem:
         if use_hybrid:
             retrieved_results = hybrid_retrieve(
                 query=question,
-                embedder=self.embedder,
                 vector_store=self.vector_store,
                 metadata_map=self.metadata_map,
                 top_k=top_k,
@@ -170,7 +178,6 @@ class ETLRAGSystem:
         else:
             retrieved_results = basic_retrieve(
                 query=question,
-                embedder=self.embedder,
                 vector_store=self.vector_store,
                 top_k=top_k,
             )
