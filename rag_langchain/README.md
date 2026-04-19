@@ -1,6 +1,6 @@
 # LangChain-Native RAG
 
-This folder contains a separate LangChain-native implementation of the ETL explainability RAG system. It does not modify or replace the existing `rag/` implementation.
+This folder contains a separate LangChain-native implementation of the ETL explainability RAG system.
 
 ## What This Version Uses
 
@@ -15,7 +15,7 @@ This folder contains a separate LangChain-native implementation of the ETL expla
 ## Run
 
 ```powershell
-D:\Tickets_RAG\rag-etl-poc\.venv\Scripts\python -m rag_langchain.qa "How is priority derived?" --top-k 3
+<path> rag_langchain.qa "How is priority derived?" --top-k 3
 ```
 
 ## Runtime Behavior
