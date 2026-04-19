@@ -42,6 +42,15 @@ rag-etl-poc/
 |   |-- secrets.py
 |   |-- usage.py
 |   `-- qa.py
+|-- rag_langchain/
+|   |-- loaders.py
+|   |-- splitters.py
+|   |-- embeddings.py
+|   |-- vectorstore.py
+|   |-- metadata.py
+|   |-- chains.py
+|   |-- usage.py
+|   `-- qa.py
 |-- secrets/
 |   `-- openai.secrets.example.json
 |-- src/
@@ -83,6 +92,22 @@ The RAG stack is intentionally modular and transparent:
 - `rag/secrets.py`: loads local OpenAI secrets from an ignored secrets file
 - `rag/usage.py`: tracks per-run OpenAI token usage and estimated cost
 - `rag/qa.py`: exposes the `ask()` interface and CLI using LangChain `ChatOpenAI` for grounded answer generation
+
+## LangChain-Native RAG
+
+The project also includes a separate `rag_langchain/` implementation that keeps the original `rag/` code untouched while using LangChain-native building blocks end to end:
+
+- LangChain `TextLoader` for source-code document loading
+- `PythonCodeTextSplitter` for code-aware chunking
+- `OpenAIEmbeddings` for retrieval embeddings
+- LangChain FAISS for local vector search
+- `ChatPromptTemplate`, LCEL runnables, and `ChatOpenAI` for answer generation
+
+Run it with:
+
+```powershell
+.\.venv\Scripts\python -m rag_langchain.qa "How is priority derived?" --top-k 3
+```
 
 ## Environment Setup
 
@@ -220,7 +245,12 @@ The requirements file is intended to support the clean project-local `.venv` wor
 - ETL pipeline implemented and runnable
 - Exploratory report implemented
 - RAG ingestion, chunking, metadata extraction, retrieval, prompt building, and CLI interface implemented
+- Separate LangChain-native RAG implementation added under `rag_langchain/`
 - Local fallbacks included when FAISS or OpenAI are not available
 - Project-local secrets loading and OpenAI usage tracking implemented
 - Technical deep-dive documentation added
 - Clean `.venv` workflow validated for LangChain + OpenAI + FAISS
+
+## Next Steps
+
+- Add Pydantic models for RAG inputs, retrieved evidence, metadata context, usage summaries, and final answers. This will make the interface easier to validate, test, and expose later through an API without changing the core retrieval logic.

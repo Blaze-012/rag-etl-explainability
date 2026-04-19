@@ -17,6 +17,7 @@ Thumbs.db
 output/final_tickets.csv
 output/report/
 output/rag/
+output/rag_langchain/
 
 # Local data files copied from external sources
 data/raw/*.csv
